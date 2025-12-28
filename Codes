@@ -1,0 +1,85 @@
+# CMD:
+
+cd C:\hadoop
+bin\hdfs namenode -format
+sbin\start-dfs.cmd
+sbin\start-yarn.cmd
+bin\hdfs dfsadmin -report
+bin\hdfs dfs -mkdir /user
+bin\hdfs dfs -mkdir /user/retail_project
+bin\hdfs dfs -mkdir /user/retail_project/data
+bin\hdfs dfs -mkdir /user/retail_project/output
+bin\hdfs dfs -put online_retail.csv /user/retail_project/data/
+cd C:\spark
+bin\spark-submit ^
+--master yarn ^
+--deploy-mode cluster ^
+--num-executors 4 ^
+--executor-cores 2 ^
+--executor-memory 2g ^
+main_driver.py
+
+
+# Python Code
+# 1. Cluster + Hive + Distributed Configuration (spark_session.py)
+
+from pyspark.sql import SparkSession
+def create_spark_session():
+spark = SparkSession.builder \
+.appName("MarketBasketAnalysisAtScale") \
+.master("yarn") \
+.config("spark.executor.instances", "4") \
+.config("spark.executor.cores", "2") \
+.config("spark.executor.memory", "2g") \
+.config("spark.driver.memory", "2g") \
+.enableHiveSupport() \
+.getOrCreate()
+return spark
+
+# 2. Distributed Data Loading from HDFS (data_ingestion.py)
+def load_data(spark):
+df = spark.read \
+.option("header", "true") \
+.option("inferSchema", "true") \
+.csv("hdfs:///user/retail_project/data/online_retail.csv")
+return df
+
+# 3. Executor-Level Parallel Cleaning (data_preprocessing.py)
+from pyspark.sql.functions import col
+def preprocess_data(df):
+clean_df = df.dropna(subset=["InvoiceNo", "Description"]) \
+.filter(col("Quantity") > 0) \
+.filter(~col("InvoiceNo").startswith("C"))
+transactions = clean_df.groupBy("InvoiceNo") \
+.agg(collect_set("Description").alias("items"))
+return transactions
+
+# 4. Distributed FP-Growth Execution (fp_growth_task.py)
+from pyspark.ml.fpm import FPGrowth
+def run_fp_growth(transactions):
+fp = FPGrowth(
+itemsCol="items",
+minSupport=0.02,
+minConfidence=0.3
+)
+model = fp.fit(transactions)
+return model
+
+# 5. HDFS Output Write (export_results.py)
+def save_results(model):
+model.associationRules \
+.write \
+.mode("overwrite") \
+.csv("hdfs:///user/retail_project/output/association_rules")
+
+# 6. Orchestrates Distributed Tasks (main_driver.py)
+from spark_session import create_spark_session
+from data_ingestion import load_data
+from data_preprocessing import preprocess_data
+from fp_growth_task import run_fp_growth
+from export_results import save_results
+spark = create_spark_session()
+df = load_data(spark)
+transactions = preprocess_data(df)
+model = run_fp_growth(transactions)
+save_results(model)
